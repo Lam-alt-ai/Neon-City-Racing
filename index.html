@@ -612,8 +612,10 @@ var SUN_DIR_ORIG = SUN_DIR.clone();
 var lightDir = SUN_DIR.clone(); // sun by day, moon by night (city)
 
 var renderer = new THREE.WebGLRenderer({antialias:true, powerPreference:"high-performance"});
+/* render close to native resolution: capping a 3x phone screen at
+   1.35x was the main source of the blurry picture */
 renderer.setPixelRatio(Math.min(window.devicePixelRatio||1,
-  Math.min(window.innerWidth,window.innerHeight)<520?1.35:1.6));
+  Math.min(window.innerWidth,window.innerHeight)<520?2:1.75));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
@@ -636,7 +638,7 @@ if(softwareGL) renderer.setPixelRatio(0.6);
 
 var scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0xd9e6e2, 320, 1150);
-var camera = new THREE.PerspectiveCamera(62, window.innerWidth/window.innerHeight, 0.1, 1600);
+var camera = new THREE.PerspectiveCamera(62, window.innerWidth/window.innerHeight, 0.3, 1600);
 
 var hemi = new THREE.HemisphereLight(0xeaf2ee, 0x5d8a4a, 0.85);
 scene.add(hemi);
@@ -665,7 +667,7 @@ function canvasTex(w,h,draw,repeat){
   draw(c.getContext("2d"), w, h);
   var t=new THREE.CanvasTexture(c);
   t.wrapS=t.wrapT=THREE.RepeatWrapping;
-  t.anisotropy=8;
+  t.anisotropy=Math.min(16, renderer.capabilities.getMaxAnisotropy());
   if(repeat) t.repeat.set(repeat[0],repeat[1]);
   return t;
 }
@@ -678,7 +680,7 @@ function speckle(ctx,w,h,n,colors,rMin,rMax){
   }
   ctx.globalAlpha=1;
 }
-var asphaltTex = canvasTex(512,512,function(ctx,w,h){
+var asphaltTex = canvasTex(1024,1024,function(ctx,w,h){
   ctx.fillStyle="#4b4b49"; ctx.fillRect(0,0,w,h);
   speckle(ctx,w,h,5200,["#424240","#535350","#5a5a56","#474744"],0.6,2.0);
   speckle(ctx,w,h,260,["#62625e","#6e6e68"],1,3.0);              // exposed stones
@@ -695,7 +697,7 @@ var asphaltTex = canvasTex(512,512,function(ctx,w,h){
   ctx.fillRect(w*0.492,0,9,h*0.52);                            // centre dash (half tile)
 });
 asphaltTex.colorSpace = THREE.SRGBColorSpace;
-var asphaltHeight = canvasTex(512,512,function(ctx,w,h){
+var asphaltHeight = canvasTex(1024,1024,function(ctx,w,h){
   ctx.fillStyle="#808080"; ctx.fillRect(0,0,w,h);
   speckle(ctx,w,h,7000,["#5a5a5a","#9a9a9a","#6e6e6e","#b0b0b0"],0.6,2.6);
   speckle(ctx,w,h,700,["#c8c8c8","#e2e2e2"],1.2,4);            // raised stones
@@ -706,13 +708,13 @@ var asphaltHeight = canvasTex(512,512,function(ctx,w,h){
     ctx.stroke();
   }
 });
-var grassTex = canvasTex(512,512,function(ctx,w,h){
+var grassTex = canvasTex(1024,1024,function(ctx,w,h){
   ctx.fillStyle="#4e9440"; ctx.fillRect(0,0,w,h);
   speckle(ctx,w,h,12000,["#3f7f34","#5da34c","#6db35a","#477f3a","#7fbf68"],0.7,2.6);
   speckle(ctx,w,h,260,["#8fca74","#a8d98a"],1,3);
 },[90,90]);
 grassTex.colorSpace = THREE.SRGBColorSpace;
-var leafTex = canvasTex(256,256,function(ctx,w,h){
+var leafTex = canvasTex(512,512,function(ctx,w,h){
   ctx.fillStyle="#3d8438"; ctx.fillRect(0,0,w,h);
   speckle(ctx,w,h,5200,["#2a662c","#4c9440","#62ab4e","#7cbf5e","#93d173","#357a34"],1.4,4.2);
 });
@@ -728,7 +730,7 @@ var barkTex = canvasTex(128,256,function(ctx,w,h){
   ctx.globalAlpha=1;
 });
 barkTex.colorSpace = THREE.SRGBColorSpace;
-var rockTex = canvasTex(256,256,function(ctx,w,h){
+var rockTex = canvasTex(512,512,function(ctx,w,h){
   ctx.fillStyle="#7a7d80"; ctx.fillRect(0,0,w,h);
   speckle(ctx,w,h,4200,["#5f6266","#8d9094","#6c6f73","#9fa2a5","#55585c"],1,5);
   speckle(ctx,w,h,300,["#6f7f5e","#82966c"],1.5,5);            // moss
@@ -817,7 +819,7 @@ var arrowTex = canvasTex(128,192,function(ctx,w,h){
   ctx.lineTo(14,86); ctx.closePath(); ctx.fill();
 });
 function billboardTex(title, sub, bg, accent){
-  var t=canvasTex(512,160,function(ctx,w,h){
+  var t=canvasTex(1024,320,function(ctx){ ctx.scale(2,2); var w=512,h=160;
     var g=ctx.createLinearGradient(0,0,w,h);
     g.addColorStop(0,bg); g.addColorStop(1,"#0d1b2c");
     ctx.fillStyle=g; ctx.fillRect(0,0,w,h);
@@ -1011,6 +1013,10 @@ function clearOfTrack(x,z,minDist){ return distToTrack(x,z)>=minDist; }
 
 /* ribbon builder along the spline */
 function ribbon(halfIn, halfOut, y, vRepeat, uvAcross){
+  /* keep halfIn<halfOut so the triangles wind counter-clockwise seen
+     from above; the left kerb used to be wound backwards and was
+     culled, leaving one side of every circuit without a kerb */
+  if(halfIn>halfOut){ var _t=halfIn; halfIn=halfOut; halfOut=_t; }
   var pos=[], uv=[], idx=[], tan=[];
   for(var i=0;i<=SAMPLES;i++){
     var sm=samples[i%SAMPLES];
@@ -1078,7 +1084,7 @@ function buildRoad(tr){
   tr.group.add(road);
   /* kerbs in the circuit's colours */
   [-1,1].forEach(function(side){
-    var g = ribbon(side*(ROAD_HALF), side*(ROAD_HALF+1.15), 0.045, 1, true);
+    var g = ribbon(side*(ROAD_HALF), side*(ROAD_HALF+1.15), 0.05, 1, true);
     var colors=[]; var count=g.attributes.position.count;
     var red=new THREE.Color(tr.barrier[0]), white=new THREE.Color(tr.barrier[1]);
     for(var i=0;i<count;i++){
@@ -1098,7 +1104,7 @@ function buildRoad(tr){
     var sm=sampleAt(s);
     var arrow=new THREE.Mesh(arrowGeo, arrowMat);
     arrow.rotation.x=-Math.PI/2; arrow.rotation.z=Math.atan2(sm.t.x,sm.t.z)+Math.PI;
-    arrow.position.copy(sm.p); arrow.position.y=0.055; arrow.renderOrder=1;
+    arrow.position.copy(sm.p); arrow.position.y=0.07; arrow.renderOrder=1;
     tr.group.add(arrow);
   }
   var slotMat=new THREE.MeshBasicMaterial({color:0xffffff, transparent:true, opacity:0.75,
@@ -1110,7 +1116,7 @@ function buildRoad(tr){
       var bar=new THREE.Mesh(new THREE.PlaneGeometry(e[2],e[3]), slotMat);
       bar.rotation.x=-Math.PI/2; bar.position.set(e[0],0,e[1]); slot.add(bar);
     });
-    slot.position.copy(sm2.p).addScaledVector(sm2.n,gs[1]); slot.position.y=0.055;
+    slot.position.copy(sm2.p).addScaledVector(sm2.n,gs[1]); slot.position.y=0.07;
     slot.rotation.y=Math.atan2(sm2.t.x,sm2.t.z);
     slot.renderOrder=1;
     tr.group.add(slot);
@@ -1125,7 +1131,7 @@ function buildGantry(tr){
   var line=new THREE.Mesh(new THREE.PlaneGeometry(ROAD_HALF*2,3.2),
     new THREE.MeshStandardMaterial({map:checkerTex, roughness:0.8}));
   line.rotation.x=-Math.PI/2; line.rotation.z=Math.atan2(sm.t.x,sm.t.z);
-  line.position.copy(sm.p); line.position.y=0.06; line.receiveShadow=true;
+  line.position.copy(sm.p); line.position.y=0.08; line.receiveShadow=true;
   tr.group.add(line);
   var postMat=new THREE.MeshStandardMaterial({color:0x2b3644, roughness:0.5, metalness:0.7});
   var accentMat=new THREE.MeshStandardMaterial({color:tr.accent, roughness:0.4,
@@ -3210,7 +3216,7 @@ var postUniforms={
       "   for(int i=0;i<5;i++){",
       "     float t=(float(i)/4.0-0.5)*2.0;",
       "     float w=1.0-abs(t)*0.55;",
-      "     acc+=texture2D(tDiffuse, uv+dir*t*0.011*uBlur*mask).rgb*w; wsum+=w;",
+      "     acc+=texture2D(tDiffuse, uv+dir*t*0.006*uBlur*mask).rgb*w; wsum+=w;",
       "   }",
       "   col=acc/wsum;",
       "   float ca=0.0012*uBlur*mask;",
@@ -3299,8 +3305,8 @@ var params={}, paramTargets={};
 PARAM_KEYS.forEach(function(k){ params[k]=1; paramTargets[k]=1; });
 /* far less blur by design: motion blur + heat haze stay subtle so the
    picture stays sharp; wheel blur discs follow params.blur too */
-params.blur=paramTargets.blur=0.32;
-params.heat=paramTargets.heat=0.45;
+params.blur=paramTargets.blur=0.07;
+params.heat=paramTargets.heat=0.12;
 
 function applyDetailFade(d){
   /* cars + nature are high-poly from the first frame; stage 1 only
@@ -4209,16 +4215,16 @@ GeoBatch.prototype.build=function(mat,cast,receive){
 };
 
 function facadeTextures(base,panel,winA,winB,glassy){
-  var cols=4, rows=4, cw=512/cols, ch=512/rows;
+  var cols=4, rows=4, cw=1024/cols, ch=1024/rows;
   var lit=[];
-  var map=canvasTex(512,512,function(ctx,w,h){
+  var map=canvasTex(1024,1024,function(ctx,w,h){
     ctx.fillStyle=base; ctx.fillRect(0,0,w,h);
     speckle(ctx,w,h,2600,[panel,base],0.6,2.2);
     ctx.strokeStyle=panel; ctx.lineWidth=3;
     for(var i=0;i<=cols;i++){ ctx.beginPath(); ctx.moveTo(i*cw,0); ctx.lineTo(i*cw,h); ctx.stroke(); }
     for(var j=0;j<=rows;j++){ ctx.beginPath(); ctx.moveTo(0,j*ch); ctx.lineTo(w,j*ch); ctx.stroke(); }
     for(var y=0;y<rows;y++) for(var x=0;x<cols;x++){
-      var mx=glassy?10:22, my=glassy?12:26;
+      var mx=glassy?20:44, my=glassy?24:52;
       var wx=x*cw+mx, wy=y*ch+my, ww=cw-mx*2, wh=ch-my*1.5;
       var g=ctx.createLinearGradient(wx,wy,wx+ww,wy+wh);
       g.addColorStop(0,winB); g.addColorStop(0.45,winA); g.addColorStop(1,winA);
@@ -4233,12 +4239,12 @@ function facadeTextures(base,panel,winA,winB,glassy){
   });
   map.colorSpace=THREE.SRGBColorSpace;
   var idx=0;
-  var emissiveMap=canvasTex(512,512,function(ctx,w,h){
+  var emissiveMap=canvasTex(1024,1024,function(ctx,w,h){
     ctx.fillStyle="#000000"; ctx.fillRect(0,0,w,h);
     for(var y=0;y<rows;y++) for(var x=0;x<cols;x++){
       var r=lit[idx++];
       if(r>0.52) continue;                       // ~52% of windows lit
-      var mx=glassy?10:22, my=glassy?12:26;
+      var mx=glassy?20:44, my=glassy?24:52;
       var wx=x*cw+mx, wy=y*ch+my, ww=cw-mx*2, wh=ch-my*1.5;
       var warm=r<0.36;
       ctx.fillStyle=warm?"rgba(255,196,110,0.95)":"rgba(170,220,255,0.9)";
@@ -4251,7 +4257,7 @@ function facadeTextures(base,panel,winA,winB,glassy){
   return {map:map, emissiveMap:emissiveMap};
 }
 function signTexture(text,bg,fg){
-  var t=canvasTex(512,96,function(ctx,w,h){
+  var t=canvasTex(1024,192,function(ctx){ ctx.scale(2,2); var w=512,h=96;
     ctx.fillStyle=bg; ctx.fillRect(0,0,w,h);
     ctx.strokeStyle=fg; ctx.lineWidth=5; ctx.strokeRect(7,7,w-14,h-14);
     ctx.fillStyle=fg; ctx.font="700 52px 'Chakra Petch',sans-serif";
@@ -4310,7 +4316,7 @@ function buildCity(){
     return plainFacadeCache[i];
   }
   var shopTx=(function(){
-    var map=canvasTex(512,256,function(ctx,w,h){
+    var map=canvasTex(1024,512,function(ctx){ ctx.scale(2,2); var w=512,h=256;
       ctx.fillStyle="#1c2733"; ctx.fillRect(0,0,w,h);
       ctx.fillStyle="#10161e"; ctx.fillRect(0,0,w,64);
       ctx.fillStyle="#ffd34d"; ctx.fillRect(0,60,w,5);
@@ -4325,7 +4331,7 @@ function buildCity(){
       }
     });
     map.colorSpace=THREE.SRGBColorSpace;
-    var em=canvasTex(512,256,function(ctx,w,h){
+    var em=canvasTex(1024,512,function(ctx){ ctx.scale(2,2); var w=512,h=256;
       ctx.fillStyle="#000"; ctx.fillRect(0,0,w,h);
       ctx.fillStyle="rgba(255,211,77,0.9)"; ctx.fillRect(0,60,w,5);
       for(var i=0;i<4;i++){
@@ -4342,13 +4348,13 @@ function buildCity(){
     emissive:0xffffff, emissiveIntensity:0.35, roughness:0.5, metalness:0.2,
     vertexColors:true, envMapIntensity:0.5});
   envMats.push(cityShopMat);
-  var roofTex=canvasTex(256,256,function(ctx,w,h){
+  var roofTex=canvasTex(512,512,function(ctx,w,h){
     ctx.fillStyle="#3a3d40"; ctx.fillRect(0,0,w,h);
     speckle(ctx,w,h,4200,["#2e3134","#484c50","#555a5e"],0.6,2.4);
   });
   roofTex.colorSpace=THREE.SRGBColorSpace;
   var roofMat=new THREE.MeshStandardMaterial({map:roofTex, roughness:0.95, vertexColors:true});
-  var concreteTex=canvasTex(256,256,function(ctx,w,h){
+  var concreteTex=canvasTex(512,512,function(ctx,w,h){
     ctx.fillStyle="#a9adb0"; ctx.fillRect(0,0,w,h);
     speckle(ctx,w,h,3200,["#969a9e","#bcbfc2","#8a8e92"],0.6,2.2);
     ctx.strokeStyle="#7c8084"; ctx.lineWidth=4;
@@ -4358,17 +4364,17 @@ function buildCity(){
   });
   concreteTex.colorSpace=THREE.SRGBColorSpace;
   var sidewalkMat=new THREE.MeshStandardMaterial({map:concreteTex, roughness:0.92, vertexColors:true});
-  var asphaltCityTex=canvasTex(512,512,function(ctx,w,h){
+  var asphaltCityTex=canvasTex(1024,1024,function(ctx,w,h){
     ctx.fillStyle="#33373c"; ctx.fillRect(0,0,w,h);
     speckle(ctx,w,h,6500,["#2b2f34","#3d4248","#454b52"],0.6,2.0);
     speckle(ctx,w,h,240,["#565c63"],1,2.6);
     ctx.fillStyle="rgba(0,0,0,0.18)";
     ctx.fillRect(w*0.24,0,w*0.14,h); ctx.fillRect(w*0.62,0,w*0.14,h);
     ctx.fillStyle="#e8ecf0";
-    ctx.fillRect(w*0.035,0,6,h); ctx.fillRect(w*0.965-6,0,6,h);      // edge lines
-    ctx.fillRect(w*0.175-3,0,6,h*0.20); ctx.fillRect(w*0.825-3,0,6,h*0.20); // parking dashes
+    ctx.fillRect(w*0.035,0,11,h); ctx.fillRect(w*0.965-11,0,11,h);    // edge lines
+    ctx.fillRect(w*0.175-5,0,11,h*0.20); ctx.fillRect(w*0.825-5,0,11,h*0.20); // parking dashes
     ctx.fillStyle="#f5c542";
-    ctx.fillRect(w*0.485-3,0,6,h); ctx.fillRect(w*0.515-3,0,6,h);    // double yellow
+    ctx.fillRect(w*0.485-5,0,11,h); ctx.fillRect(w*0.515-5,0,11,h);  // double yellow
   });
   asphaltCityTex.colorSpace=THREE.SRGBColorSpace;
   var asphaltCityTexX=asphaltCityTex.clone();
@@ -4380,7 +4386,7 @@ function buildCity(){
     metalness:0.08, envMapIntensity:0.75});
   envMats.push(roadMatCity, roadMatCityX);
   var whiteMat=new THREE.MeshStandardMaterial({color:0xf2f4f6, roughness:0.85});
-  var zebraTex=canvasTex(256,64,function(ctx,w,h){
+  var zebraTex=canvasTex(512,128,function(ctx){ ctx.scale(2,2); var w=256,h=64;
     ctx.clearRect(0,0,w,h); ctx.fillStyle="#eef1f4";
     for(var i=0;i<7;i++) ctx.fillRect(10+i*36,4,20,h-8);
   });
@@ -4391,7 +4397,7 @@ function buildCity(){
   var darkMetalMat=new THREE.MeshStandardMaterial({color:0x2b3138, roughness:0.45, metalness:0.75});
   var grassCityMat=new THREE.MeshStandardMaterial({map:grassTex, roughness:1, vertexColors:true});
   var dirtMat=new THREE.MeshStandardMaterial({color:0x8a7355, roughness:1, vertexColors:true});
-  var bumpTex=canvasTex(256,64,function(ctx,w,h){
+  var bumpTex=canvasTex(512,128,function(ctx){ ctx.scale(2,2); var w=256,h=64;
     for(var i=0;i<8;i++){ ctx.fillStyle=i%2?"#17191c":"#f5c542";
       ctx.save(); ctx.translate(i*32,0); ctx.transform(1,0,-0.5,1,16,0);
       ctx.fillRect(0,0,32,h); ctx.restore(); }
@@ -4424,25 +4430,28 @@ function buildCity(){
   var base=batch("base");
   base.box(0,-0.06,0,604,0.1,604,{tile:8,tint:[0.42,0.44,0.46],ao:false});
   var roads=cityRoadCenters();
+  /* road ends flush with the outer ring road (576 = 2x288); each layer
+     sits a clear step above the one below so overlapping slabs at
+     junctions do not z-fight and flicker */
   roads.forEach(function(c){
-    batch("roadZ").box(c,0,0,16,0.045,580,{uScale:1/16,vScale:1/16,ao:false});
-    batch("roadX").box(0,0.004,c,580,0.045,16,{uScale:1/16,vScale:1/16,ao:false});
+    batch("roadZ").box(c,-0.005,0,16,0.05,576,{uScale:1/16,vScale:1/16,ao:false});
+    batch("roadX").box(0,0.007,c,576,0.05,16,{uScale:1/16,vScale:1/16,ao:false});
   });
   var white=batch("white");
   roads.forEach(function(cx){ roads.forEach(function(cz){
     [-11,11].forEach(function(off){
-      batch("zebra").box(cx,0.035,cz+off,13.5,0.02,2.7,
+      batch("zebra").box(cx,0.066,cz+off,13.5,0.02,2.7,
         {uScale:1/13.5,vScale:1/2.7,ao:false});
-      batch("zebra").box(cx+off,0.035,cz,2.7,0.02,13.5,
+      batch("zebra").box(cx+off,0.066,cz,2.7,0.02,13.5,
         {uScale:1/2.7,vScale:1/13.5,ao:false});
     });
-    white.box(cx-3.4,0.035,cz+13.4,5.6,0.02,0.55,{ao:false});
-    white.box(cx+3.4,0.035,cz-13.4,5.6,0.02,0.55,{ao:false});
-    white.box(cx+13.4,0.035,cz+3.4,0.55,0.02,5.6,{ao:false});
-    white.box(cx-13.4,0.035,cz-3.4,0.55,0.02,5.6,{ao:false});
+    white.box(cx-3.4,0.074,cz+13.4,5.6,0.02,0.55,{ao:false});
+    white.box(cx+3.4,0.074,cz-13.4,5.6,0.02,0.55,{ao:false});
+    white.box(cx+13.4,0.074,cz+3.4,0.55,0.02,5.6,{ao:false});
+    white.box(cx-13.4,0.074,cz-3.4,0.55,0.02,5.6,{ao:false});
   });});
   /* speed bumps (spring-suspension test) */
-  [[0,-28,"z"],[-56,28,"z"],[56,-84,"z"],[-28,0,"x"],[84,56,"x"],[28,-56,"x"],
+  [[224,28,"z"],[-56,28,"z"],[56,-84,"z"],[-28,224,"x"],[84,56,"x"],[28,-56,"x"],
    [-168,-140,"z"],[168,140,"z"],[-224,84,"z"],[224,-196,"z"],
    [-140,168,"x"],[196,112,"x"],[-84,-224,"x"],[140,-168,"x"]]
   .forEach(function(b){
@@ -4465,18 +4474,29 @@ function buildCity(){
   /* ---- diagonal avenue (NW-SE), cycle + bus lanes, medians, roundabout ---- */
   (function(){
     var diag=new GeoBatch();
-    diag.box(0,0.012,0,16,0.05,828,{uScale:1/16,vScale:1/16,ao:false});
+    diag.box(0,0.019,0,16,0.05,800,{uScale:1/16,vScale:1/16,ao:false});
     var diagMesh=diag.build(roadMatCity,false,true);
     diagMesh.rotation.y=Math.PI/4;
     cityGroup.add(diagMesh);
     var markW=new GeoBatch(), markY=new GeoBatch();
+    /* markings stop at every grid junction and at the roundabout
+       instead of striping straight across them */
+    function diagClear(off,u){
+      if(Math.abs(u)<19) return false;                    /* roundabout */
+      var wx=(off+u)/Math.SQRT2, wz=(u-off)/Math.SQRT2;
+      function nearGrid(v){ return Math.abs(v-Math.round(v/56)*56)<14.5; }
+      return !nearGrid(wx)&&!nearGrid(wz);
+    }
     [-7.55,7.55].forEach(function(off){
-      markW.box(off,0.045,0,0.32,0.02,828,{ao:false});
+      for(var u=-396;u<=396;u+=8){
+        if(diagClear(off,u)) markW.box(off,0.06,u,0.32,0.02,8.4,{ao:false});
+      }
     });
-    for(var u=-400;u<=400;u+=12){
-      [-4,4].forEach(function(off){ markW.box(off,0.045,u,0.28,0.02,5,{ao:false}); });
-      markY.box(-0.38,0.045,u,0.3,0.02,7,{ao:false});
-      markY.box(0.38,0.045,u,0.3,0.02,7,{ao:false});
+    for(var u2=-396;u2<=396;u2+=12){
+      if(!diagClear(0,u2)) continue;
+      [-4,4].forEach(function(off){ markW.box(off,0.06,u2,0.28,0.02,5,{ao:false}); });
+      markY.box(-0.38,0.06,u2,0.3,0.02,7,{ao:false});
+      markY.box(0.38,0.06,u2,0.3,0.02,7,{ao:false});
     }
     var mw=markW.build(whiteMat,false,false); mw.rotation.y=Math.PI/4; cityGroup.add(mw);
     var my=markY.build(new THREE.MeshStandardMaterial({color:0xf5c542,roughness:0.8}),
@@ -4484,24 +4504,28 @@ function buildCity(){
     my.rotation.y=Math.PI/4; cityGroup.add(my);
     /* green cycle lanes + red bus lanes on the grid */
     [-112,112].forEach(function(c){
-      batch("cycle").box(c+6.55,0.032,0,1.7,0.018,580,{ao:false});
-      batch("cycle").box(0,0.036,c+6.55,580,0.018,1.7,{ao:false});
+      for(var cs=-252;cs<=252;cs+=56){
+        if(Math.abs(cs-c)<40) continue;   /* diagonal avenue crossing */
+        batch("cycle").box(c+6.55,0.059,cs,1.7,0.018,39,{ao:false});
+        batch("cycle").box(cs,0.059,c+6.55,39,0.018,1.7,{ao:false});
+      }
     });
     for(var seg=-252;seg<=252;seg+=56){
+      if(seg===0) continue;   /* central roundabout: no median/bus lane through it */
       [-5.7,5.7].forEach(function(off){
-        batch("buslane").box(off,0.03,seg,2.7,0.016,39,{ao:false});
-        batch("buslane").box(seg,0.034,off,39,0.016,2.7,{ao:false});
+        batch("buslane").box(off,0.052,seg,2.7,0.016,39,{ao:false});
+        batch("buslane").box(seg,0.052,off,39,0.016,2.7,{ao:false});
       });
-      /* planted medians on the two central boulevards */
-      if(seg!==0||true){
-        batch("sidewalk").box(0,0.22,seg,1.9,0.44,36,{tile:8});
-        batch("sidewalk").box(seg,0.22,0,36,0.44,1.9,{tile:8});
-      }
+      /* planted medians on the two central boulevards, ending clear
+         of the zebra crossings */
+      batch("sidewalk").box(0,0.22,seg,1.9,0.44,30,{tile:8});
+      batch("sidewalk").box(seg,0.22,0,30,0.44,1.9,{tile:8});
     }
     var shrubMat=new THREE.MeshStandardMaterial({map:leafTex,roughness:0.95});
     var shrubPts=[];
     for(var seg2=-252;seg2<=252;seg2+=56){
-      [-12,0,12].forEach(function(off){
+      if(seg2===0) continue;   /* keep the roundabout clear */
+      [-10,0,10].forEach(function(off){
         [[0,seg2+off],[seg2+off,0]].forEach(function(pt){
           if(Math.abs(pt[0])<9&&Math.abs(pt[1])<9) return;   /* roundabout */
           shrubPts.push(pt);
@@ -4631,9 +4655,9 @@ function buildCity(){
     var key=bi+","+bj;
     var distC=Math.hypot(bx,bz);
     if(key==="4,5"){ /* park block (-28,28) */
-      batch("grass").box(bx,0,bz,41,0.28,41,{tile:9});
-      batch("sidewalk").box(bx,0.16,bz,41,0.06,4.4,{tile:8});
-      batch("sidewalk").box(bx,0.16,bz,4.4,0.06,41,{tile:8});
+      batch("grass").box(bx,0,bz,40,0.28,40,{tile:9});
+      batch("sidewalk").box(bx,0.16,bz,40,0.06,4.4,{tile:8});
+      batch("sidewalk").box(bx,0.16,bz,4.4,0.06,40,{tile:8});
       var basin=new THREE.Mesh(new THREE.CylinderGeometry(5.2,5.6,0.9,36),
         new THREE.MeshStandardMaterial({map:rockTex, color:0xb9b2a4, roughness:0.9}));
       basin.position.set(bx,0.55,bz); basin.castShadow=true; basin.receiveShadow=true;
@@ -4662,7 +4686,7 @@ function buildCity(){
       return;
     }
     if(key==="5,4"){ /* parking lot block (28,-28) */
-      batch("roadZ").box(bx,0.07,bz,41,0.14,41,{uScale:1/16,vScale:1/16,ao:false});
+      batch("roadZ").box(bx,0.07,bz,40,0.14,40,{uScale:1/16,vScale:1/16,ao:false});
       for(var pk=-16;pk<=16;pk+=4){
         white.box(bx+pk,0.16,bz-13,0.22,0.02,9,{ao:false});
         white.box(bx+pk,0.16,bz+13,0.22,0.02,9,{ao:false});
@@ -4677,7 +4701,7 @@ function buildCity(){
       return;
     }
     if(key==="6,7"){ /* construction block (84,140) */
-      batch("dirt").box(bx,0,bz,41,0.28,41,{tile:8});
+      batch("dirt").box(bx,0,bz,40,0.28,40,{tile:8});
       for(var fx=-19;fx<=19;fx+=4.75){
         batch("prop").box(bx+fx,1.1,bz-19.6,4.6,2.2,0.14,{tint:[0.9,0.45,0.12]});
         batch("prop").box(bx+fx,1.1,bz+19.6,4.6,2.2,0.14,{tint:[0.75,0.77,0.8]});
@@ -4715,9 +4739,9 @@ function buildCity(){
     }
     /* ---- diagonal avenue blocks: plaza strips the avenue cuts through ---- */
     if(bi===bj){
-      batch("grass").box(bx,-0.05,bz,41,0.12,41,{tile:9});
-      batch("sidewalk").box(bx,0.03,bz,41,0.05,3.6,{tile:8});
-      batch("sidewalk").box(bx,0.03,bz,3.6,0.05,41,{tile:8});
+      /* plaza grass only: the old cross paths striped straight
+         across the diagonal avenue carriageway */
+      batch("grass").box(bx,-0.05,bz,40,0.12,40,{tile:9});
       [[-15,15],[15,-15],[-15,4],[4,-15],[15,-4],[-4,15]].forEach(function(c){
         treePts.push([bx+c[0],bz+c[1]]);
       });
@@ -4752,7 +4776,7 @@ function buildCity(){
     else if(key==="2,5") civic="library";   /* (-140,28) */
     else if(key==="6,4") civic="market";    /* (84,-28) */
     if(civic){
-      batch("sidewalk").box(bx,0,bz,41,0.28,41,{tile:8});
+      batch("sidewalk").box(bx,0,bz,40,0.28,40,{tile:8});
       [[-18,-18],[18,-18],[-18,18],[18,18]].forEach(function(c){
         treePts.push([bx+c[0],bz+c[1]]);
       });
@@ -4915,7 +4939,7 @@ function buildCity(){
       return;
     }
     /* normal block: sidewalk slab + modular buildings */
-    batch("sidewalk").box(bx,0,bz,41,0.28,41,{tile:8});
+    batch("sidewalk").box(bx,0,bz,40,0.28,40,{tile:8});
     [[-18,-18],[18,-18],[-18,18],[18,18]].forEach(function(c){
       if(Math.random()<0.82) treePts.push([bx+c[0]+rand(-1,1),bz+c[1]+rand(-1,1)]);
     });
@@ -4964,8 +4988,8 @@ function buildCity(){
         });
       } else {
         /* cross alleys between the four buildings */
-        batch("dirt").box(bx,0.17,bz,41,0.05,3.4,{tile:8});
-        batch("dirt").box(bx,0.17,bz,3.4,0.05,41,{tile:8});
+        batch("dirt").box(bx,0.17,bz,40,0.05,3.4,{tile:8});
+        batch("dirt").box(bx,0.17,bz,3.4,0.05,40,{tile:8});
         [[-9.5,-9.5],[9.5,-9.5],[-9.5,9.5],[9.5,9.5]].forEach(function(c){
           addBuilding(bx+c[0],bz+c[1],rand(13,15.5),rand(13,15.5),
             distC>240?rand(7,12):rand(9,19),facadePick(),Math.random()<0.8);
@@ -5084,8 +5108,10 @@ function buildCity(){
   /* ---- traffic lights (instanced heads + bulbs) ---- */
   var tlHeads=[];
   roads.forEach(function(cx){ roads.forEach(function(cz){
-    tlHeads.push({x:cx+9.4,z:cz+9.4,axis:"ns"});
-    tlHeads.push({x:cx-9.4,z:cz-9.4,axis:"ew"});
+    /* skip corners the diagonal avenue runs through, otherwise the
+       pole stands in the middle of the carriageway */
+    if(cityDiagDist(cx+9.4,cz+9.4)>11) tlHeads.push({x:cx+9.4,z:cz+9.4,axis:"ns"});
+    if(cityDiagDist(cx-9.4,cz-9.4)>11) tlHeads.push({x:cx-9.4,z:cz-9.4,axis:"ew"});
   });});
   tlHeads.forEach(function(p){ cityProps.push({x:p.x,z:p.z,r:0.36}); });
   var tlPoleIM=new THREE.InstancedMesh(new THREE.CylinderGeometry(0.09,0.12,4.9,10),
@@ -5218,6 +5244,7 @@ function buildCityTraffic(){
     if(mod<13||mod>43) continue;                 // keep intersections clear
     if(c===0) continue;                          // central boulevards: bus lanes
     var side=Math.random()<0.5?-6.6:6.6;
+    if(Math.abs(c)===112&&side>0) continue;   /* cycle lane side */
     var px=vertical?c+side:along, pz=vertical?along:c+side;
     if(cityDiagDist(px,pz)<13) continue;         // keep the avenue clear
     var bad=false;
@@ -5366,6 +5393,7 @@ function buildCityPeds(){
       nodes.push({x:bx+c[0],z:bz+c[1],next:[]});
     });
   });});
+  nodes=nodes.filter(function(nd){ return cityDiagDist(nd.x,nd.z)>11; });
   nodes.forEach(function(a,i){
     nodes.forEach(function(b,j){
       if(i===j) return;
@@ -6195,7 +6223,7 @@ function cityGroundH(x,z){
   var h=0;
   var bx=clamp(Math.round((x+252)/56),0,9)*56-252;
   var bz=clamp(Math.round((z+252)/56),0,9)*56-252;
-  if(Math.abs(x-bx)<20.5&&Math.abs(z-bz)<20.5) h=(bx===bz)?0.02:0.14;
+  if(Math.abs(x-bx)<20&&Math.abs(z-bz)<20) h=(bx===bz)?0.02:0.14;
   if(cityDiagDist(x,z)<8.2) h=0;                 /* diagonal avenue carriageway */
   for(var i=0;i<cityBumps.length;i++){
     var b=cityBumps[i];
@@ -6326,7 +6354,7 @@ function updateCityLighting(dt){
   }
   if(cityStars){ cityStars.material.opacity=nightF*0.95; }
   if(cityMoon){ cityMoon.material.opacity=nightF*0.95; }
-  citySsrStrength=lerp(0.2,0.58,nightF);
+  citySsrStrength=lerp(0.1,0.32,nightF);
 }
 
 /* ---- enter / exit / start ---- */
@@ -6424,7 +6452,6 @@ function enterCityPreviewCore(){
   clouds.position.set(CITY_CX,0,CITY_CZ);
   if(cityStars) cityStars.visible=true;
   if(cityMoon) cityMoon.visible=true;
-  if(curPixelRatio>1.5){ curPixelRatio=1.5; renderer.setPixelRatio(1.5); onResize(); }
   setCityHudLabels(true);
   document.getElementById("btnCity").textContent="RACE";
   document.getElementById("btnStart").textContent="START FREE DRIVE";
@@ -7734,12 +7761,12 @@ function frame(){
   if(perfTime>0.6){
     var fps=perfFrames/perfTime;
     perfTime=0; perfFrames=0;
-    var prCap=(mode==="city")?Math.min(maxPixelRatio,1.5):maxPixelRatio;
-    if(fps<42 && curPixelRatio>0.6){
-      curPixelRatio=Math.max(0.6,curPixelRatio-(fps<24?0.35:0.22));
+    var prCap=maxPixelRatio;
+    if(fps<38 && curPixelRatio>1){
+      curPixelRatio=Math.max(1,curPixelRatio-(fps<24?0.2:0.12));
       renderer.setPixelRatio(curPixelRatio); onResize();
-    } else if(fps>58 && curPixelRatio<prCap){
-      curPixelRatio=Math.min(prCap,curPixelRatio+0.12);
+    } else if(fps>55 && curPixelRatio<prCap){
+      curPixelRatio=Math.min(prCap,curPixelRatio+0.15);
       renderer.setPixelRatio(curPixelRatio); onResize();
     }
     if(fps<30) perfFx=Math.max(0.22,perfFx-0.3);
@@ -7858,7 +7885,7 @@ function frame(){
     var speedNorm2=clamp(Math.abs(drive.speedF||0)/52,0,1.1);
     postUniforms.uTime.value=elapsed;
     postUniforms.uHeat.value=params.heat*perfFx*(drive.gas?1:0.35)*(drive.nitro?1.7:1);
-    postUniforms.uBlur.value=params.blur*perfFx*speedNorm2*(mode==="city"?1.25:1);
+    postUniforms.uBlur.value=params.blur*perfFx*speedNorm2*(mode==="city"?0.7:1);
     postUniforms.uSSR.value=(mode==="city")?citySsrStrength*perfFx:0;
     postUniforms.uProj.value.copy(camera.projectionMatrix);
     postUniforms.uProjInv.value.copy(camera.projectionMatrixInverse);
