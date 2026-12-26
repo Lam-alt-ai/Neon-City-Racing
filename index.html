@@ -4439,6 +4439,7 @@ function buildCity(){
   });
   var white=batch("white");
   roads.forEach(function(cx){ roads.forEach(function(cz){
+    if(cx===0&&cz===0) return;   /* roundabout: crossings sit on its arms, below */
     [-11,11].forEach(function(off){
       batch("zebra").box(cx,0.066,cz+off,13.5,0.02,2.7,
         {uScale:1/13.5,vScale:1/2.7,ao:false});
@@ -4542,24 +4543,85 @@ function buildCity(){
     });
     shrubIM.castShadow=true; shrubIM.frustumCulled=false;
     cityGroup.add(shrubIM);
-    /* central roundabout where the diagonal crosses the boulevards */
+    /* central roundabout where the diagonal crosses the boulevards.
+       The three straight road slabs (both boulevards + diagonal) carry
+       baked-in centre/edge lines, so a plain-asphalt circular
+       carriageway sits over them: nothing stripes straight through
+       the junction, and the circulatory lane is one clean disc whose
+       edge the arm markings stop at. Disc top (0.15) also clears the
+       block sidewalk slabs (0.14) that poke into its corners; a
+       sloped apron ring ramps back down to the arms. */
+    var plainAsphaltTex=canvasTex(512,512,function(ctx,w,h){
+      ctx.fillStyle="#33373c"; ctx.fillRect(0,0,w,h);
+      speckle(ctx,w,h,6500,["#2b2f34","#3d4248","#454b52"],0.6,2.0);
+      speckle(ctx,w,h,240,["#565c63"],1,2.6);
+    });
+    plainAsphaltTex.colorSpace=THREE.SRGBColorSpace;
+    plainAsphaltTex.wrapS=plainAsphaltTex.wrapT=THREE.RepeatWrapping;
+    plainAsphaltTex.repeat.set(3,3);
+    var plainAsphaltMat=new THREE.MeshStandardMaterial({map:plainAsphaltTex,
+      roughness:0.34, metalness:0.08, envMapIntensity:0.75});
+    envMats.push(plainAsphaltMat);
+    var circ=new THREE.Mesh(new THREE.CylinderGeometry(14,14,0.15,72),
+      plainAsphaltMat);
+    circ.position.y=0.075; circ.receiveShadow=true;
+    cityGroup.add(circ);
+    var apron=new THREE.Mesh(
+      new THREE.CylinderGeometry(14,16.2,0.13,72,1,true),plainAsphaltMat);
+    apron.position.y=0.085; apron.receiveShadow=true;
+    cityGroup.add(apron);
     var island=new THREE.Mesh(new THREE.CylinderGeometry(5.1,5.5,0.42,40),
-      sidewalkMat);
-    island.position.set(0,0.21,0); island.receiveShadow=true; island.castShadow=true;
+      new THREE.MeshStandardMaterial({map:concreteTex,roughness:0.92}));
+    island.position.set(0,0.36,0); island.receiveShadow=true; island.castShadow=true;
     cityGroup.add(island);
-    [6.4,10.6].forEach(function(r){
-      var ring=new THREE.Mesh(new THREE.TorusGeometry(r,0.17,6,72),whiteMat);
-      ring.rotation.x=Math.PI/2; ring.position.y=0.05; ring.scale.z=0.25;
+    var islandGrass=new THREE.Mesh(new THREE.CircleGeometry(4.95,40),
+      new THREE.MeshStandardMaterial({map:grassTex,roughness:1}));
+    islandGrass.rotation.x=-Math.PI/2; islandGrass.position.y=0.575;
+    islandGrass.receiveShadow=true;
+    cityGroup.add(islandGrass);
+    /* lane lines ON the disc: inner/outer solid rings + dashed divider */
+    [6.15,13.15].forEach(function(r){
+      var ring=new THREE.Mesh(new THREE.TorusGeometry(r,0.16,6,96),whiteMat);
+      ring.rotation.x=Math.PI/2; ring.position.y=0.155; ring.scale.z=0.22;
       cityGroup.add(ring);
     });
+    var dashGeo=new THREE.BoxGeometry(1.7,0.02,0.3);
+    for(var di=0;di<30;di++){
+      var da=di/30*Math.PI*2;
+      var dash=new THREE.Mesh(dashGeo,whiteMat);
+      dash.position.set(Math.cos(da)*9.65,0.16,Math.sin(da)*9.65);
+      dash.rotation.y=-da;
+      cityGroup.add(dash);
+    }
+    /* crossings + give-way lines on all six arms, clear of the disc:
+       grid arms axis-aligned, diagonal arms rotated 45 degrees.
+       Give-way sits on the entry lane (right-hand traffic, matching
+       the spline loops that circulate around the island). */
+    var armZebraGeo=new THREE.BoxGeometry(13.5,0.02,2.7);
+    var giveWayGeo=new THREE.BoxGeometry(6.4,0.02,0.55);
+    function armMarkings(cx,cz,ry,gx,gz){
+      var zb=new THREE.Mesh(armZebraGeo,zebraMat);
+      zb.position.set(cx,0.066,cz); zb.rotation.y=ry;
+      cityGroup.add(zb);
+      var gw=new THREE.Mesh(giveWayGeo,whiteMat);
+      gw.position.set(gx,0.135,gz); gw.rotation.y=ry;
+      cityGroup.add(gw);
+    }
+    armMarkings(0,18,0, 3.4,15.1);          /* south arm, entry heading north */
+    armMarkings(0,-18,0, -3.4,-15.1);       /* north arm */
+    armMarkings(18,0,Math.PI/2, 15.1,-3.4); /* east arm, entry heading west */
+    armMarkings(-18,0,Math.PI/2, -15.1,3.4);/* west arm */
+    var dg=18/Math.SQRT2, gwOff=15.1/Math.SQRT2, laneOff=3.4/Math.SQRT2;
+    armMarkings(dg,dg,Math.PI/4, gwOff+laneOff,gwOff-laneOff);     /* SE diagonal */
+    armMarkings(-dg,-dg,Math.PI/4, -gwOff-laneOff,-gwOff+laneOff); /* NW diagonal */
     var obelisk=new THREE.Mesh(new THREE.CylinderGeometry(0.35,1.15,8.5,4),
       new THREE.MeshStandardMaterial({color:0xd8d2c2,roughness:0.7}));
-    obelisk.position.y=4.6; obelisk.rotation.y=Math.PI/4; obelisk.castShadow=true;
+    obelisk.position.y=4.82; obelisk.rotation.y=Math.PI/4; obelisk.castShadow=true;
     cityGroup.add(obelisk);
     var orb=new THREE.Mesh(new THREE.SphereGeometry(0.85,18,14),
       new THREE.MeshStandardMaterial({color:0x25c7ff,roughness:0.15,metalness:0.4,
         emissive:0x0a4a66,emissiveIntensity:0.8}));
-    orb.position.y=9.6; cityGroup.add(orb);
+    orb.position.y=9.82; cityGroup.add(orb);
     cityProps.push({x:0,z:0,r:5.3});
   })();
 
@@ -5039,7 +5101,8 @@ function buildCity(){
   });
 
   /* ---- trees (instanced) ---- */
-  treePts=treePts.filter(function(p){ return cityDiagDist(p[0],p[1])>10.5; });
+  treePts=treePts.filter(function(p){ return cityDiagDist(p[0],p[1])>10.5&&
+    Math.hypot(p[0],p[1])>17; });   /* keep the roundabout clear */
   treePts.forEach(function(p){ cityProps.push({x:p[0],z:p[1],r:0.5}); });
   var trunkIM=new THREE.InstancedMesh(
     new THREE.CylinderGeometry(0.15,0.24,2.4,10),
@@ -5196,6 +5259,24 @@ function buildCityTraffic(){
     var pts=[[h,0],[h,h],[0,h],[-h,h],[-h,0],[-h,-h],[0,-h],[h,-h]].map(function(p){
       return new V3(bx+p[0],0,bz+p[1]);
     });
+    if(Math.abs(bx)===28&&Math.abs(bz)===28){
+      /* central block: replace the corner point nearest the roundabout
+         (which sat inside the island) with an arc around it, circulating
+         the same way as the rest of the loop */
+      var ci=0;
+      pts.forEach(function(pt,i){
+        if(Math.hypot(pt.x,pt.z)<Math.hypot(pts[ci].x,pts[ci].z)) ci=i;
+      });
+      var pA=pts[(ci+7)%8], pB=pts[(ci+1)%8];
+      var aA=Math.atan2(pA.z,pA.x), aB=Math.atan2(pB.z,pB.x);
+      while(aB>=aA) aB-=Math.PI*2;
+      var arc=[];
+      [0.14,0.32,0.5,0.68,0.86].forEach(function(t){
+        var aa=aA+(aB-aA)*t;
+        arc.push(new V3(Math.cos(aa)*8.8,0,Math.sin(aa)*8.8));
+      });
+      pts=pts.slice(0,ci).concat(arc,pts.slice(ci+1));
+    }
     var curve=new THREE.CatmullRomCurve3(pts,true,"catmullrom",0.08);
     var loopLen=curve.getLength(), loopSamples=[];
     for(var ls=0;ls<256;ls++){
@@ -5207,8 +5288,27 @@ function buildCityTraffic(){
   /* diagonal avenue loop: out on one lane, back on the other */
   (function(){
     var pts=[], off=3.4/Math.SQRT2;
-    for(var u=-252;u<=252;u+=42) pts.push(new V3(u-off,0,u+off));
-    for(var v=252;v>=-252;v-=42) pts.push(new V3(v+off,0,v-off));
+    /* near the centre, blend the lane point onto the roundabout's
+       circulatory circle (r=8.8); theta is unwrapped so it decreases
+       continuously = circulating with the island on the left */
+    function diagPt(u,px,pz,theta){
+      var t=clamp((36-Math.abs(u))/24,0,1), w=t*t*(3-2*t);
+      return new V3(lerp(px,Math.cos(theta)*8.8,w),0,
+                    lerp(pz,Math.sin(theta)*8.8,w));
+    }
+    var us=[];
+    for(var u0=-252;u0<-36;u0+=42) us.push(u0);
+    for(var u1=-36;u1<=36;u1+=3) us.push(u1);   /* dense: spline must not cut the island */
+    for(var u2=42;u2<=252;u2+=42) us.push(u2);
+    us.forEach(function(u){
+      var px=u-off, pz=u+off, th=Math.atan2(pz,px);
+      if(th>0) th-=Math.PI*2;
+      pts.push(diagPt(u,px,pz,th));
+    });
+    us.slice().reverse().forEach(function(v){
+      var px=v+off, pz=v-off;
+      pts.push(diagPt(v,px,pz,Math.atan2(pz,px)));
+    });
     var curve=new THREE.CatmullRomCurve3(pts,true,"catmullrom",0.05);
     var loopLen=curve.getLength(), loopSamples=[];
     for(var ls=0;ls<256;ls++){
@@ -5393,7 +5493,8 @@ function buildCityPeds(){
       nodes.push({x:bx+c[0],z:bz+c[1],next:[]});
     });
   });});
-  nodes=nodes.filter(function(nd){ return cityDiagDist(nd.x,nd.z)>11; });
+  nodes=nodes.filter(function(nd){ return cityDiagDist(nd.x,nd.z)>11&&
+    Math.hypot(nd.x,nd.z)>17; });   /* not on the roundabout carriageway */
   nodes.forEach(function(a,i){
     nodes.forEach(function(b,j){
       if(i===j) return;
@@ -5655,6 +5756,48 @@ function cityRouteWaypoints(fromX,fromZ,toX,toZ){
     var ndx=out[oi+1].x-out[oi].x, ndz=out[oi+1].z-out[oi].z;
     var nl=Math.hypot(ndx,ndz)||1;
     out[oi]={x:out[oi].x+(-ndz/nl)*3.4, z:out[oi].z+(ndx/nl)*3.4};
+  }
+  /* a route through the central junction must circulate around the
+     roundabout island, not drive over it: swap the part of the route
+     inside r=34 for a spiral arc that tightens to the circulatory
+     lane (r=8.8) at the island and opens back out to the exit arm */
+  var minD=1e9;
+  for(var mi=1;mi<out.length;mi++){
+    var ax=out[mi-1].x, az=out[mi-1].z;
+    var bx2=out[mi].x-ax, bz2=out[mi].z-az;
+    var bl2=bx2*bx2+bz2*bz2||1;
+    var tt=clamp(-(ax*bx2+az*bz2)/bl2,0,1);
+    minD=Math.min(minD,Math.hypot(ax+bx2*tt,az+bz2*tt));
+  }
+  if(minD<10.5&&Math.hypot(out[0].x,out[0].z)>36&&
+     Math.hypot(out[out.length-1].x,out[out.length-1].z)>36){
+    function crossR(i0,i1){
+      /* point where segment i0->i1 crosses r=34, scanning from i0 */
+      var A=out[i0], B=out[i1];
+      for(var t=0;t<=1.0001;t+=0.01){
+        var x=lerp(A.x,B.x,t), z=lerp(A.z,B.z,t);
+        if(Math.hypot(x,z)<=34) return {x:x,z:z,seg:i1};
+      }
+      return null;
+    }
+    var entry=null, exit=null;
+    for(var ei=1;ei<out.length&&!entry;ei++)
+      if(Math.hypot(out[ei].x,out[ei].z)<=34) entry=crossR(ei-1,ei);
+    for(var xi=out.length-2;xi>=0&&!exit;xi--)
+      if(Math.hypot(out[xi].x,out[xi].z)<=34) exit=crossR(xi+1,xi);
+    if(entry&&exit){
+      var thA=Math.atan2(entry.z,entry.x), thB=Math.atan2(exit.z,exit.x);
+      while(thB>=thA) thB-=Math.PI*2;
+      var routed=out.slice(0,entry.seg);
+      routed.push({x:entry.x,z:entry.z});
+      for(var ai2=1;ai2<16;ai2++){
+        var at=ai2/16, ath=thA+(thB-thA)*at;
+        var ar=8.8+(34-8.8)*Math.pow(Math.abs(2*at-1),3);
+        routed.push({x:Math.cos(ath)*ar,z:Math.sin(ath)*ar});
+      }
+      routed.push({x:exit.x,z:exit.z});
+      return routed.concat(out.slice(exit.seg+1));
+    }
   }
   return out;
 }
@@ -6225,6 +6368,9 @@ function cityGroundH(x,z){
   var bz=clamp(Math.round((z+252)/56),0,9)*56-252;
   if(Math.abs(x-bx)<20&&Math.abs(z-bz)<20) h=(bx===bz)?0.02:0.14;
   if(cityDiagDist(x,z)<8.2) h=0;                 /* diagonal avenue carriageway */
+  var rr=Math.hypot(x,z);                        /* roundabout disc + apron */
+  if(rr<14) h=0.15;
+  else if(rr<16.2) h=Math.max(h,0.15-(rr-14)*0.059);
   for(var i=0;i<cityBumps.length;i++){
     var b=cityBumps[i];
     var along=(b.axis==="z")?Math.abs(z-b.z):Math.abs(x-b.x);
@@ -6240,7 +6386,7 @@ function cityOnRoad(x,z){
   var dx=Math.min(mx,56-mx), dz=Math.min(mz,56-mz);
   if(dx<CITY_ROAD_HALF||dz<CITY_ROAD_HALF) return true;
   if(cityDiagDist(x,z)<CITY_ROAD_HALF) return true;      /* diagonal avenue */
-  if(Math.hypot(x,z)<13) return true;                    /* roundabout */
+  if(Math.hypot(x,z)<14.5) return true;                  /* roundabout */
   return false;
 }
 
@@ -6810,6 +6956,12 @@ function updateChaser(car,dt,plx,plz){
     }
   }
   car.wheelSpin+=car.speed*dt/0.36;
+  /* roundabout island push-out (it is a prop, not a building AABB) */
+  var islD=Math.hypot(car.pos.x,car.pos.z);
+  if(islD<6.9&&islD>0.001){
+    car.pos.x*=6.9/islD; car.pos.z*=6.9/islD;
+    car.speed*=0.6;
+  }
   /* never end the frame inside the player: resolve the contact now
      (split push-out + impulse + ram recovery), not next frame by
      teleporting the player out of the overlap */
@@ -7405,7 +7557,7 @@ function cityMinimap(){
   ctx.strokeStyle="rgba(125,255,206,0.9)";              /* diagonal avenue */
   ctx.beginPath(); ctx.moveTo(mx(-288),mz(-288)); ctx.lineTo(mx(288),mz(288)); ctx.stroke();
   ctx.strokeStyle="rgba(255,255,255,0.9)";              /* roundabout */
-  ctx.lineWidth=2; ctx.beginPath(); ctx.arc(mx(0),mz(0),4.2,0,6.283); ctx.stroke();
+  ctx.lineWidth=2; ctx.beginPath(); ctx.arc(mx(0),mz(0),4.83,0,6.283); ctx.stroke();
   ctx.fillStyle="#ffd34d";
   ctx.fillRect(mx(28)-3,mz(84)-3,6,6);                  /* landmark */
   ctx.fillStyle="#ffffff";                              /* hospital cross */
