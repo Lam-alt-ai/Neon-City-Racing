@@ -45,7 +45,7 @@
     border-radius:22px 22px 22px 7px;
     padding:8px 14px 9px;
     box-shadow:0 10px 28px rgba(10,22,38,.28), 0 2px 6px rgba(10,22,38,.16);
-    opacity:0; transition:opacity .3s ease, transform .15s ease-out;
+    opacity:0; transition:opacity .18s ease;  /* transform is JS-driven per frame; a CSS transition made it trail to the border */
     will-change:transform,opacity;
     transform-origin:50% 100%; }
   .civBubble::after { content:""; position:absolute; left:var(--tail-x,50%);
@@ -5109,6 +5109,7 @@ function clearCivilianDialogs(){
   if(!civSlots) return;
   civSlots.forEach(function(slot){
     slot.ped=null; slot.until=0; slot.sx=null; slot.el.classList.remove("show");
+    slot.el.style.opacity="0";  /* inline opacity would otherwise keep it stuck on screen */
   });
 }
 function civilianCrashReaction(x,z,impact){
@@ -5208,7 +5209,7 @@ function updateCivilianDialogs(dt){
   slots.forEach(function(slot){
     if(!slot.ped) return;
     if(elapsed>slot.until){ slot.ped=null; slot.sx=null;
-      slot.el.classList.remove("show"); return; }
+      slot.el.classList.remove("show"); slot.el.style.opacity="0"; return; }
     var ped=slot.ped;
     var dist=Math.hypot(ped.x-plx,ped.z-plz);
     _civV.set(CITY_CX+ped.x,2.02*ped.scale+ped.hop,CITY_CZ+ped.z).project(camera);
@@ -5217,24 +5218,40 @@ function updateCivilianDialogs(dt){
     }
     var rawX=(_civV.x*0.5+0.5)*window.innerWidth;
     var rawY=(-_civV.y*0.5+0.5)*window.innerHeight;
-    var tx=clamp(rawX,84,window.innerWidth-84);
-    var ty=clamp(rawY,72,window.innerHeight-76);
-    if(slot.sx==null){ slot.sx=tx; slot.sy=ty+10; }
-    var follow=reduced?1:Math.min(1,dt*9);
-    slot.sx+=(tx-slot.sx)*follow;
-    slot.sy+=(ty-slot.sy)*follow;
-    /* tail keeps pointing at the speaker even when the bubble is clamped */
-    var tailPct=clamp(50+(rawX-slot.sx)/Math.max(slot.el.offsetWidth,60)*100,12,88);
-    slot.el.style.setProperty("--tail-x",tailPct.toFixed(1)+"%");
     var age=elapsed-slot.born, remain=slot.until-elapsed;
     /* scale-in entrance: 0.82 -> 1 with soft overshoot, anchored at the tail */
     var pop=reduced?1:Math.min(1,age/0.34);
     var ease=1+2.2*Math.pow(pop-1,3)+1.2*Math.pow(pop-1,2);  /* soft overshoot */
     var fadeIn=reduced?1:clamp(age/0.22,0,1);
     var fadeOut=clamp(remain/0.38,0,1);
-    slot.el.style.opacity=(fadeIn*fadeOut).toFixed(3);
     var popScale=0.82+0.18*ease;
     var sc=clamp(16/Math.max(dist,7),0.72,1.08)*popScale;
+    /* clamp by the bubble's real scaled size so it never clips at the
+       screen border (the old fixed 84px inset was narrower than half
+       the bubble on phones, so the text ran off the edge) */
+    var halfW=Math.min(slot.el.offsetWidth*sc/2+10,window.innerWidth/2-4);
+    var minY=Math.min(slot.el.offsetHeight*sc+12,window.innerHeight-76);
+    var tx=clamp(rawX,halfW,window.innerWidth-halfW);
+    var ty=clamp(rawY,minY,window.innerHeight-76);
+    if(slot.sx==null){ slot.sx=tx; slot.sy=ty+10; }
+    var follow=reduced?1:Math.min(1,dt*9);
+    slot.sx+=(tx-slot.sx)*follow;
+    slot.sy+=(ty-slot.sy)*follow;
+    /* hard-clamp the smoothed spot too, so catching up never drags
+       the bubble past the border */
+    slot.sx=clamp(slot.sx,halfW,window.innerWidth-halfW);
+    slot.sy=clamp(slot.sy,minY,window.innerHeight-76);
+    /* NPC out of camera range = no bubble: fade over the last few
+       dozen px inside the viewport and reach 0 exactly at the edge,
+       so it never rides along the border as the car drives past */
+    var edgeFade=clamp(rawX/48,0,1)*
+      clamp((window.innerWidth-rawX)/48,0,1)*
+      clamp(rawY/40,0,1)*
+      clamp((window.innerHeight-rawY)/40,0,1);
+    /* tail keeps pointing at the speaker even when the bubble is clamped */
+    var tailPct=clamp(50+(rawX-slot.sx)/Math.max(slot.el.offsetWidth,60)*100,12,88);
+    slot.el.style.setProperty("--tail-x",tailPct.toFixed(1)+"%");
+    slot.el.style.opacity=(fadeIn*fadeOut*edgeFade).toFixed(3);
     var bob=reduced?0:Math.sin(elapsed*2.1+ped.phase)*1.6;
     slot.el.style.transform="translate(-50%,-100%) translate("+
       slot.sx.toFixed(1)+"px,"+(slot.sy+bob).toFixed(1)+"px) scale("+sc.toFixed(3)+")";
