@@ -3813,26 +3813,30 @@ function handleCollisions(dt){
     var dx=player.pos.x-o.g.position.x, dz=player.pos.z-o.g.position.z;
     if(dx*dx+dz*dz>30) return;
     var ho=o.g.rotation.y;
-    var fo=_tmp.set(Math.sin(ho),0,Math.cos(ho));
-    var ro=_tmp2.set(fo.z,0,-fo.x);
-    var along=dx*fo.x+dz*fo.z, side=dx*ro.x+dz*ro.z;
-    if(Math.abs(along)<4.35 && Math.abs(side)<1.95){
-      var pushSide=1.95-Math.abs(side), pushAlong=4.35-Math.abs(along);
-      var closing=Math.abs(player.vel.length()-o.speedNow||0);
-      if(pushSide<pushAlong){
-        var sgn=side>=0?1:-1;
-        player.pos.addScaledVector(ro,sgn*pushSide);
-        var vn2=player.vel.dot(ro);
-        if(Math.sign(vn2)!==sgn) player.vel.addScaledVector(ro,-vn2*1.5);
-        player.vel.multiplyScalar(0.82);
-        crash(6+closing*0.5, player.pos.x, player.pos.z);
-      } else {
-        var sgn2=along>=0?1:-1;
-        player.pos.addScaledVector(fo,sgn2*pushAlong);
-        var vn3=player.vel.dot(fo);
-        player.vel.addScaledVector(fo,-vn3*0.9+ (o.speedNow||25)*0.55);
-        player.vel.multiplyScalar(0.8);
-        crash(7+closing*0.6, player.pos.x, player.pos.z);
+    var fx=Math.sin(ho), fz=Math.cos(ho);
+    var rx=fz, rz=-fx;
+    var along=dx*fx+dz*fz, side=dx*rx+dz*rz;
+    if(Math.abs(along)>=4.35||Math.abs(side)>=1.95) return;
+    /* Opponents run on rails, so the player takes the positional
+       correction — but the velocity change is a single impulse from
+       the relative closing speed, not a per-frame shove plus a
+       0.8x velocity drain that let a rival bulldoze the player. */
+    var penSide=1.95-Math.abs(side), penAlong=4.35-Math.abs(along);
+    var nx,nz,pen;
+    if(penSide<penAlong){
+      var sgn=side>=0?1:-1; nx=rx*sgn; nz=rz*sgn; pen=penSide;
+    } else {
+      var sgn2=along>=0?1:-1; nx=fx*sgn2; nz=fz*sgn2; pen=penAlong;
+    }
+    player.pos.x+=nx*(pen+0.02); player.pos.z+=nz*(pen+0.02);
+    var oppVx=fx*(o.speedNow||0), oppVz=fz*(o.speedNow||0);
+    var vn=(player.vel.x-oppVx)*nx+(player.vel.z-oppVz)*nz;
+    if(vn<0){
+      var j=-(1+0.18)*vn;
+      player.vel.x+=nx*j; player.vel.z+=nz*j;
+      if(-vn>2.5&&elapsed>=(o.hitCdUntil||0)){
+        o.hitCdUntil=elapsed+0.9;
+        crash(clamp(-vn,3,16),player.pos.x-nx*1.2,player.pos.z-nz*1.2);
       }
     }
   });
@@ -5581,6 +5585,7 @@ function knockbackNpc(car,dirX,dirZ,impact){
   car.kbX=dirX/d*kb; car.kbZ=dirZ/d*kb;
   car.mode="stunned";
   car.stunUntil=elapsed+3;
+  car.recoverUntil=0; car.ramCdUntil=0;
   toast("💥 That driver is stunned — 3 seconds before they come after you!");
   beep(330,0.18,0.18);
 }
@@ -5589,6 +5594,7 @@ function startChase(car){
   var wasChasing=(car.mode==="chase");
   car.mode="chase";
   car.chaseUntil=elapsed+60;
+  if(!wasChasing){ car.recoverUntil=0; car.ramCdUntil=elapsed+0.8; }
   if(!wasChasing){
     toast("🚗 That driver is furious — they're chasing you for 1 minute!");
     beep(392,0.2,0.2); setTimeout(function(){ beep(392,0.28,0.2); },240);
@@ -5596,15 +5602,108 @@ function startChase(car){
 }
 function resetCityChases(){
   cityTraffic.forEach(function(car){
-    car.mode="loop"; car.chaseUntil=0; car.stunUntil=0; car.kbX=0; car.kbZ=0; });
+    car.mode="loop"; car.chaseUntil=0; car.stunUntil=0; car.kbX=0; car.kbZ=0;
+    car.recoverUntil=0; car.ramCdUntil=0; car.hitCdUntil=0; });
   cityParked.forEach(function(p){
     p.mode="parked"; p.chaseUntil=0; p.stunUntil=0; p.kbX=0; p.kbZ=0; p.speed=0;
+    p.recoverUntil=0; p.ramCdUntil=0; p.hitCdUntil=0;
     if(p.pos){ p.pos.set(p.homeX,0,p.homeZ); p.x=p.homeX; p.z=p.homeZ;
       p.heading=p.homeHeading;
       if(cityTrafficMeshes) setCityCarMatrix(p.idx,p.x,cityGroundH(p.x,p.z),p.z,
         p.heading,0,p.scaleW,p.scaleH,p.scaleL); }
   });
   if(cityTrafficMeshes) markCityTrafficDirty();
+}
+/* Two-body car-vs-player collision. The old code only ever moved the
+   PLAYER out of the overlap and multiplied the player's velocity by
+   0.8 every frame, while the chaser aimed at the player's centre at
+   playerSpeed+7 — so a chasing NPC re-penetrated every frame and
+   bulldozed the player along indefinitely. Now the positional
+   correction is split between both cars, the velocity change is a
+   single impulse from the RELATIVE closing speed, and a landed ram
+   puts the chaser into a back-off recovery (see updateChaser), so
+   contact is a bump, never a continuous push. Called from
+   cityCollisions (player moved) and again after each NPC moves, so
+   neither car ever ends a frame inside the other. */
+function resolveCarPlayer(car){
+  if(!car||!car.pos) return 0;
+  var lx=player.pos.x-CITY_CX, lz=player.pos.z-CITY_CZ;
+  var ddx=lx-car.pos.x, ddz=lz-car.pos.z;
+  if(ddx*ddx+ddz*ddz>34) return 0;
+  var fx=Math.sin(car.heading), fz=Math.cos(car.heading);
+  var rx=fz, rz=-fx;
+  var along=ddx*fx+ddz*fz, side=ddx*rx+ddz*rz;
+  if(Math.abs(along)>=4.4||Math.abs(side)>=1.95) return 0;
+  var penSide=1.95-Math.abs(side), penAlong=4.4-Math.abs(along);
+  var nx,nz,pen;
+  if(penSide<penAlong){
+    var sgn=side>=0?1:-1; nx=rx*sgn; nz=rz*sgn; pen=penSide;
+  } else {
+    var sgn2=along>=0?1:-1; nx=fx*sgn2; nz=fz*sgn2; pen=penAlong;
+  }
+  /* NPC velocity vector (scalar speed along heading, or knockback slide) */
+  var npcVx,npcVz;
+  if(car.mode==="stunned"){ npcVx=car.kbX||0; npcVz=car.kbZ||0; }
+  else { npcVx=fx*(car.speed||0); npcVz=fz*(car.speed||0); }
+  var playerVn=player.vel.x*nx+player.vel.z*nz;   /* <0: player driving into NPC */
+  var npcVn=npcVx*nx+npcVz*nz;                    /* >0: NPC driving into player */
+  var vn=playerVn-npcVn;                          /* <0: cars closing */
+  var impact=-vn;
+  /* split the push-out: free-moving NPCs (chase/stunned/return) take
+     the larger share; spline/parked cars stay put and the player
+     takes it all, as before */
+  var npcShare=(car.mode==="loop"||car.mode==="parked")?0:0.55;
+  player.pos.x+=nx*(pen*(1-npcShare)+0.02);
+  player.pos.z+=nz*(pen*(1-npcShare)+0.02);
+  playerGroup.position.copy(player.pos);
+  if(npcShare>0){
+    car.pos.x-=nx*pen*npcShare; car.pos.z-=nz*pen*npcShare;
+    car.pos.x=clamp(car.pos.x,-184,184); car.pos.z=clamp(car.pos.z,-184,184);
+    if(!car.loop){ car.x=car.pos.x; car.z=car.pos.z; }
+  }
+  if(vn<0){
+    /* one impulse from the closing speed, shared by both cars —
+       the player's GT3 is the heavier car, so it takes the smaller
+       share of the velocity change and the NPC gets knocked back */
+    var jTotal=-(1+0.18)*vn;
+    var j=jTotal*(npcShare>0?0.4:1);
+    player.vel.x+=nx*j; player.vel.z+=nz*j;
+    if(npcShare>0){
+      var dvx=-nx*jTotal*0.6, dvz=-nz*jTotal*0.6;
+      if(car.mode==="stunned"){
+        car.kbX=(car.kbX||0)+dvx; car.kbZ=(car.kbZ||0)+dvz;
+      } else {
+        car.speed=clamp((car.speed||0)+dvx*fx+dvz*fz,-8,38);
+        var lat=dvx*rx+dvz*rz;
+        car.heading+=clamp(lat*0.02,-0.12,0.12);
+      }
+    }
+    /* a little tangential friction on a real hit, not per frame */
+    if(impact>2){
+      var tx2=-nz, tz2=nx;
+      var vt=(player.vel.x-npcVx)*tx2+(player.vel.z-npcVz)*tz2;
+      var fric=clamp(vt*0.16,-impact*0.3,impact*0.3);
+      player.vel.x-=tx2*fric; player.vel.z-=tz2*fric;
+    }
+  }
+  /* consequences fire once per hit, gated by a per-car cooldown —
+     gentle contact (impact<=2.2) is just separation, no crash spam */
+  if(impact>2.2&&state==="city"&&elapsed>=(car.hitCdUntil||0)){
+    car.hitCdUntil=elapsed+0.9;
+    crash(clamp(impact,3,16),player.pos.x-nx*1.2,player.pos.z-nz*1.2,"traffic");
+    if(car.mode==="chase"){
+      /* ram landed: the chaser loses momentum, backs off for a
+         moment and cannot ram again for a few seconds */
+      car.speed=Math.min(car.speed||0,4);
+      car.recoverUntil=elapsed+1.1;
+      car.ramCdUntil=elapsed+4.0;
+      car.chaseUntil=Math.max(car.chaseUntil,elapsed+20);
+    } else if(car.mode!=="stunned"&&playerVn<-2.5){
+      /* you drove into them: knocked back, stunned 3s, then chase */
+      knockbackNpc(car,-nx,-nz,-playerVn);
+    }
+  }
+  return impact;
 }
 function updateChaser(car,dt,plx,plz){
   if(car.mode==="stunned"){
@@ -5636,6 +5735,7 @@ function updateChaser(car,dt,plx,plz){
     }
     car.wheelSpin+=(car.kbX*Math.sin(car.heading)+
                     car.kbZ*Math.cos(car.heading))*dt/0.36;
+    resolveCarPlayer(car);
     if(!car.loop){ car.x=car.pos.x; car.z=car.pos.z; }
     setCityCarMatrix(car.idx,car.pos.x,cityGroundH(car.pos.x,car.pos.z),
       car.pos.z,car.heading,car.wheelSpin,car.scaleW,car.scaleH,car.scaleL);
@@ -5650,12 +5750,35 @@ function updateChaser(car,dt,plx,plz){
     toast("That driver gave up the chase.");
   }
   var tx,tz,targetSpeed,dist;
+  var recovering=false;
   if(car.mode==="chase"){
-    tx=plx+player.vel.x*0.35; tz=plz+player.vel.z*0.35;
-    dist=Math.hypot(tx-car.pos.x,tz-car.pos.z);
-    targetSpeed=clamp(11+dist*0.85,12,34);
-    if(dist<11) targetSpeed=Math.max(targetSpeed,
-      Math.min(36,player.vel.length()+7));       /* ram from behind */
+    /* Chase with a gap controller, not a bulldozer: far away it
+       catches up fast, close in its speed is capped by how fast the
+       player is moving AWAY plus a closing allowance that shrinks to
+       zero at a standoff distance — so it tailgates instead of
+       leaning on the player's bumper. A ram is only allowed when
+       the ram cooldown is ready (a few m/s of closing speed), and
+       after a landed ram it reverses clear and waits before the
+       next one. If the player drives AT it, playerAway goes
+       negative and it brakes/reverses instead of shoving back. */
+    var toPx=plx-car.pos.x, toPz=plz-car.pos.z;
+    var distC=Math.hypot(toPx,toPz)||0.001;
+    var playerAway=(player.vel.x*toPx+player.vel.z*toPz)/distC;
+    tx=plx+player.vel.x*0.30; tz=plz+player.vel.z*0.30;
+    dist=distC;
+    recovering=elapsed<(car.recoverUntil||0);
+    if(recovering){
+      targetSpeed=-5;                              /* reverse clear after a ram */
+    } else if(distC>24){
+      targetSpeed=clamp(12+distC*0.8,13,36);       /* catch up from far */
+    } else {
+      var ramReady=elapsed>=(car.ramCdUntil||0);
+      var standoff=ramReady?5.0:7.5;
+      var allowed=clamp((distC-standoff)*0.65,ramReady?-2:-5,ramReady?7:3.5);
+      if(ramReady&&distC<14) allowed=Math.max(allowed,3.4); /* commit to the bump */
+      targetSpeed=clamp(Math.min(clamp(12+distC*0.8,13,36),
+                                 playerAway+allowed),-6,36);
+    }
   } else {                                        /* return to route / parking spot */
     if(car.loop){
       var best=1e18,bi=0;
@@ -5697,10 +5820,10 @@ function updateChaser(car,dt,plx,plz){
   var diff=desired-car.heading;
   while(diff>Math.PI) diff-=Math.PI*2;
   while(diff<-Math.PI) diff+=Math.PI*2;
-  if(Math.abs(diff)>1.25) targetSpeed=Math.min(targetSpeed,9);
-  var turnRate=clamp(1.4-car.speed*0.018,0.55,1.4);
+  if(Math.abs(diff)>1.25) targetSpeed=clamp(targetSpeed,0,9);
+  var turnRate=clamp(1.4-Math.abs(car.speed)*0.018,0.55,1.4);
   car.heading+=clamp(diff,-turnRate*dt,turnRate*dt);
-  var accel=(targetSpeed>car.speed)?10.5:16;
+  var accel=(targetSpeed>car.speed)?10.5:(recovering||targetSpeed<0?20:16);
   car.speed+=clamp(targetSpeed-car.speed,-accel*dt,accel*dt);
   car.pos.x+=Math.sin(car.heading)*car.speed*dt;
   car.pos.z+=Math.cos(car.heading)*car.speed*dt;
@@ -5725,6 +5848,10 @@ function updateChaser(car,dt,plx,plz){
     }
   }
   car.wheelSpin+=car.speed*dt/0.36;
+  /* never end the frame inside the player: resolve the contact now
+     (split push-out + impulse + ram recovery), not next frame by
+     teleporting the player out of the overlap */
+  resolveCarPlayer(car);
   if(!car.loop){ car.x=car.pos.x; car.z=car.pos.z; }
   var bobY=cityGroundH(car.pos.x,car.pos.z)+
     Math.sin(elapsed*9+(car.bob||0))*0.008*clamp(car.speed/8,0,1);
@@ -5837,51 +5964,11 @@ function cityCollisions(dt){
       }
     }
   }
-  function carHit(cx,cz,heading,kind,carObj){
-    var ddx=lx-cx, ddz=lz-cz;
-    if(ddx*ddx+ddz*ddz>34) return;
-    var fx=Math.sin(heading), fz=Math.cos(heading);
-    var rx=fz, rz=-fx;
-    var along=ddx*fx+ddz*fz, side=ddx*rx+ddz*rz;
-    if(Math.abs(along)<4.4&&Math.abs(side)<1.95){
-      var pushSide=1.95-Math.abs(side), pushAlong=4.4-Math.abs(along);
-      if(pushSide<pushAlong){
-        var sgn=side>=0?1:-1;
-        player.pos.x+=rx*sgn*pushSide; player.pos.z+=rz*sgn*pushSide;
-        var vn4=player.vel.x*rx+player.vel.z*rz;
-        if(Math.sign(vn4)!==sgn){ player.vel.x-=rx*vn4*1.5; player.vel.z-=rz*vn4*1.5; }
-        player.vel.multiplyScalar(0.8);
-        crash(7,player.pos.x,player.pos.z,kind||"traffic");
-      } else {
-        var sgn2=along>=0?1:-1;
-        player.pos.x+=fx*sgn2*pushAlong; player.pos.z+=fz*sgn2*pushAlong;
-        var vn5=player.vel.x*fx+player.vel.z*fz;
-        player.vel.x-=fx*vn5*0.9; player.vel.z-=fz*vn5*0.9;
-        player.vel.multiplyScalar(0.78);
-        crash(8,player.pos.x,player.pos.z,kind||"traffic");
-      }
-      lx=player.pos.x-CITY_CX; lz=player.pos.z-CITY_CZ;
-      /* you hit them: they come after you for about a minute */
-      if(carObj){
-        var pSpeed=player.vel.length();
-        var toCarX=cx-lx, toCarZ=cz-lz, toCarD=Math.hypot(toCarX,toCarZ)||1;
-        var closing=(player.vel.x*toCarX+player.vel.z*toCarZ)/toCarD;
-        if(carObj.mode==="chase"){
-          /* chaser rams you: shove + it loses momentum */
-          player.vel.x-=toCarX/toCarD*4.5; player.vel.z-=toCarZ/toCarD*4.5;
-          carObj.speed*=0.65;
-          carObj.chaseUntil=Math.max(carObj.chaseUntil,elapsed+20);
-        } else if(carObj.mode!=="stunned" && pSpeed>4 && closing>1.2){
-          /* knocked back away from you, stunned 3s, then it chases */
-          knockbackNpc(carObj,toCarX,toCarZ,closing);
-        }
-      }
-    }
-  }
-  cityTraffic.forEach(function(car){
-    carHit(car.pos.x,car.pos.z,car.heading,"traffic",car); });
-  cityParked.forEach(function(p){
-    carHit(p.pos.x,p.pos.z,p.heading,"traffic",p); });
+  /* car-vs-player: shared two-body resolver (split push-out,
+     relative-speed impulse, ram recovery) — see resolveCarPlayer */
+  cityTraffic.forEach(function(car){ resolveCarPlayer(car); });
+  cityParked.forEach(function(p){ resolveCarPlayer(p); });
+  lx=player.pos.x-CITY_CX; lz=player.pos.z-CITY_CZ;
   /* a prop/traffic shove must not leave the car inside a building */
   resolveBuildings(false);
   /* perimeter */
@@ -6081,6 +6168,7 @@ function updateCity(dt){
     car.pos.set(lerp(sn0.x,sn1.x,sfrac2),0,lerp(sn0.z,sn1.z,sfrac2));
     car.heading=Math.atan2(lerp(sn0.tx,sn1.tx,sfrac2),lerp(sn0.tz,sn1.tz,sfrac2));
     car.wheelSpin+=car.speed*dt/0.36;
+    resolveCarPlayer(car); /* spline car must not end the frame inside the player */
     var bobY=cityGroundH(car.pos.x,car.pos.z)
       +Math.sin(elapsed*9+car.bob)*0.008*clamp(car.speed/8,0,1);
     setCityCarMatrix(car.idx,car.pos.x,bobY,car.pos.z,car.heading,
