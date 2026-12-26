@@ -5572,7 +5572,18 @@ function cityRespawn(){
   toast("Back on the street");
 }
 
-/* ---- angry drivers: crash into an NPC car and it chases you ~1 minute ---- */
+/* ---- angry drivers: crash into an NPC car and it is knocked back,
+   sits stunned for 3 seconds, then chases you ~1 minute ---- */
+function knockbackNpc(car,dirX,dirZ,impact){
+  if(!car||mode!=="city"||state!=="city") return;
+  var d=Math.hypot(dirX,dirZ)||1;
+  var kb=clamp(2.5+impact*0.5,3.5,9);
+  car.kbX=dirX/d*kb; car.kbZ=dirZ/d*kb;
+  car.mode="stunned";
+  car.stunUntil=elapsed+3;
+  toast("💥 That driver is stunned — 3 seconds before they come after you!");
+  beep(330,0.18,0.18);
+}
 function startChase(car){
   if(!car||mode!=="city"||state!=="city") return;
   var wasChasing=(car.mode==="chase");
@@ -5584,9 +5595,10 @@ function startChase(car){
   }
 }
 function resetCityChases(){
-  cityTraffic.forEach(function(car){ car.mode="loop"; car.chaseUntil=0; });
+  cityTraffic.forEach(function(car){
+    car.mode="loop"; car.chaseUntil=0; car.stunUntil=0; car.kbX=0; car.kbZ=0; });
   cityParked.forEach(function(p){
-    p.mode="parked"; p.chaseUntil=0; p.speed=0;
+    p.mode="parked"; p.chaseUntil=0; p.stunUntil=0; p.kbX=0; p.kbZ=0; p.speed=0;
     if(p.pos){ p.pos.set(p.homeX,0,p.homeZ); p.x=p.homeX; p.z=p.homeZ;
       p.heading=p.homeHeading;
       if(cityTrafficMeshes) setCityCarMatrix(p.idx,p.x,cityGroundH(p.x,p.z),p.z,
@@ -5595,6 +5607,44 @@ function resetCityChases(){
   if(cityTrafficMeshes) markCityTrafficDirty();
 }
 function updateChaser(car,dt,plx,plz){
+  if(car.mode==="stunned"){
+    /* knocked back a bit, sliding to a stop; chase starts after 3s */
+    car.pos.x+=(car.kbX||0)*dt;
+    car.pos.z+=(car.kbZ||0)*dt;
+    var kbDecay=Math.exp(-2.4*dt);
+    car.kbX=(car.kbX||0)*kbDecay; car.kbZ=(car.kbZ||0)*kbDecay;
+    car.speed=Math.hypot(car.kbX,car.kbZ);
+    car.pos.x=clamp(car.pos.x,-184,184);
+    car.pos.z=clamp(car.pos.z,-184,184);
+    for(var si=0;si<cityAABBs.length;si++){
+      var sb=cityAABBs[si];
+      if(car.pos.x<sb.x1-2||car.pos.x>sb.x2+2||car.pos.z<sb.z1-2||car.pos.z>sb.z2+2) continue;
+      var sqx=clamp(car.pos.x,sb.x1,sb.x2), sqz=clamp(car.pos.z,sb.z1,sb.z2);
+      var sdx=car.pos.x-sqx, sdz=car.pos.z-sqz, sd2=sdx*sdx+sdz*sdz, SR=1.25;
+      if(sd2<SR*SR){
+        if(sd2>0.0001){ var sd=Math.sqrt(sd2);
+          car.pos.x=sqx+sdx/sd*SR; car.pos.z=sqz+sdz/sd*SR;
+        } else {
+          var spl=car.pos.x-sb.x1, spr=sb.x2-car.pos.x,
+              spt=car.pos.z-sb.z1, spb=sb.z2-car.pos.z;
+          var sm2=Math.min(spl,spr,spt,spb);
+          if(sm2===spl) car.pos.x=sb.x1-SR; else if(sm2===spr) car.pos.x=sb.x2+SR;
+          else if(sm2===spt) car.pos.z=sb.z1-SR; else car.pos.z=sb.z2+SR;
+        }
+        car.kbX*=0.3; car.kbZ*=0.3;
+      }
+    }
+    car.wheelSpin+=(car.kbX*Math.sin(car.heading)+
+                    car.kbZ*Math.cos(car.heading))*dt/0.36;
+    if(!car.loop){ car.x=car.pos.x; car.z=car.pos.z; }
+    setCityCarMatrix(car.idx,car.pos.x,cityGroundH(car.pos.x,car.pos.z),
+      car.pos.z,car.heading,car.wheelSpin,car.scaleW,car.scaleH,car.scaleL);
+    if(elapsed>=car.stunUntil){
+      car.kbX=0; car.kbZ=0; car.speed=0;
+      startChase(car);
+    }
+    return;
+  }
   if(car.mode==="chase" && elapsed>car.chaseUntil){
     car.mode="return";
     toast("That driver gave up the chase.");
@@ -5683,35 +5733,91 @@ function updateChaser(car,dt,plx,plz){
 }
 
 /* ---- city driving: spring suspension over bumps and kerbs ---- */
-function cityCollisions(){
+function cityCollisions(dt){
   var lx=player.pos.x-CITY_CX, lz=player.pos.z-CITY_CZ;
   var i,c,dx,dz;
-  for(i=0;i<cityAABBs.length;i++){
-    c=cityAABBs[i];
-    if(lx<c.x1-2||lx>c.x2+2||lz<c.z1-2||lz>c.z2+2) continue;
-    var qx=clamp(lx,c.x1,c.x2), qz=clamp(lz,c.z1,c.z2);
-    dx=lx-qx; dz=lz-qz;
-    var d2=dx*dx+dz*dz, R=1.18;
-    if(d2<R*R){
-      var nx,nz,push;
-      if(d2>0.0001){
-        var d=Math.sqrt(d2); nx=dx/d; nz=dz/d; push=R-d;
-      } else { /* centre inside: push out along smallest penetration */
-        var pl=lx-c.x1, pr=c.x2-lx, pt=lz-c.z1, pb=c.z2-lz;
-        var m=Math.min(pl,pr,pt,pb);
-        if(m===pl){nx=-1;nz=0;push=pl+R;} else if(m===pr){nx=1;nz=0;push=pr+R;}
-        else if(m===pt){nx=0;nz=-1;push=pt+R;} else {nx=0;nz=1;push=pb+R;}
-      }
-      player.pos.x+=nx*push; player.pos.z+=nz*push;
+  var R=1.18;
+  /* Buildings must never trap the car: slide along the wall keeping
+     tangential speed, rebound clear on a head-on hit so the nose is
+     never pinned, and if wedged in a gap narrower than the car (or
+     between overlapping blocks) eject to the nearest clear exit. */
+  function resolveBuildings(countCrash){
+    var pass,j,b;
+    for(pass=0;pass<4;pass++){
+      var moved=false;
       lx=player.pos.x-CITY_CX; lz=player.pos.z-CITY_CZ;
-      var vn=player.vel.x*nx+player.vel.z*nz;
-      if(vn<0){
-        player.vel.x-=nx*vn*1.4; player.vel.z-=nz*vn*1.4;
-        player.vel.multiplyScalar(0.72);
-        crash(Math.abs(vn),player.pos.x-nx*1.1,player.pos.z-nz*1.1,"building");
+      for(j=0;j<cityAABBs.length;j++){
+        b=cityAABBs[j];
+        if(lx<b.x1-2||lx>b.x2+2||lz<b.z1-2||lz>b.z2+2) continue;
+        var qx=clamp(lx,b.x1,b.x2), qz=clamp(lz,b.z1,b.z2);
+        var ddx=lx-qx, ddz=lz-qz;
+        var d2=ddx*ddx+ddz*ddz;
+        if(d2<R*R){
+          var nx,nz,push;
+          if(d2>0.0001){
+            var d=Math.sqrt(d2); nx=ddx/d; nz=ddz/d; push=R-d+0.02;
+          } else { /* centre inside: push out along smallest penetration */
+            var pl=lx-b.x1, pr=b.x2-lx, pt=lz-b.z1, pb=b.z2-lz;
+            var m=Math.min(pl,pr,pt,pb);
+            if(m===pl){nx=-1;nz=0;push=pl+R+0.02;} else if(m===pr){nx=1;nz=0;push=pr+R+0.02;}
+            else if(m===pt){nx=0;nz=-1;push=pt+R+0.02;} else {nx=0;nz=1;push=pb+R+0.02;}
+          }
+          player.pos.x+=nx*push; player.pos.z+=nz*push;
+          lx=player.pos.x-CITY_CX; lz=player.pos.z-CITY_CZ;
+          moved=true;
+          var vn=player.vel.x*nx+player.vel.z*nz;
+          if(vn<0){
+            var fx=Math.sin(player.heading), fz=Math.cos(player.heading);
+            var headOn=Math.abs(fx*nx+fz*nz)>0.55;
+            var rebound=headOn?clamp(-vn*0.38,1.9,7.5):clamp(-vn*0.25,0,4);
+            player.vel.x+=nx*(-vn+rebound);
+            player.vel.z+=nz*(-vn+rebound);
+            /* light scrape friction only — never kill sliding speed */
+            player.vel.multiplyScalar(Math.exp(-0.9*(dt||0.016)));
+            if(countCrash&&pass===0)
+              crash(Math.abs(vn),player.pos.x-nx*1.1,player.pos.z-nz*1.1,"building");
+          }
+        }
+      }
+      if(!moved) break;
+    }
+    /* still overlapping after every pass = wedged; eject to nearest
+       exit point that is clear of all buildings */
+    lx=player.pos.x-CITY_CX; lz=player.pos.z-CITY_CZ;
+    var exits=[];
+    for(j=0;j<cityAABBs.length;j++){
+      b=cityAABBs[j];
+      var ex=clamp(lx,b.x1,b.x2), ez=clamp(lz,b.z1,b.z2);
+      var edx=lx-ex, edz=lz-ez;
+      if(edx*edx+edz*edz<(R-0.04)*(R-0.04)){
+        exits.push([b.x1-R-0.3,clamp(lz,b.z1,b.z2)]);
+        exits.push([b.x2+R+0.3,clamp(lz,b.z1,b.z2)]);
+        exits.push([clamp(lx,b.x1,b.x2),b.z1-R-0.3]);
+        exits.push([clamp(lx,b.x1,b.x2),b.z2+R+0.3]);
       }
     }
+    if(exits.length){
+      var best=null,bestD=1e18,fallback=null,fallbackD=1e18;
+      exits.forEach(function(e){
+        var dist=Math.hypot(e[0]-lx,e[1]-lz);
+        if(dist<fallbackD){ fallbackD=dist; fallback=e; }
+        var clear=true;
+        for(var k=0;k<cityAABBs.length;k++){
+          var bb=cityAABBs[k];
+          var cx2=clamp(e[0],bb.x1,bb.x2), cz2=clamp(e[1],bb.z1,bb.z2);
+          var gx=e[0]-cx2, gz=e[1]-cz2;
+          if(gx*gx+gz*gz<(R-0.02)*(R-0.02)){ clear=false; break; }
+        }
+        if(clear&&dist<bestD){ bestD=dist; best=e; }
+      });
+      var out=best||fallback;
+      var odx=out[0]-lx, odz=out[1]-lz, od=Math.hypot(odx,odz)||1;
+      player.pos.x=CITY_CX+out[0]; player.pos.z=CITY_CZ+out[1];
+      player.vel.set(odx/od*3.4,0,odz/od*3.4);
+      lx=out[0]; lz=out[1];
+    }
   }
+  resolveBuildings(true);
   for(i=0;i<cityProps.length;i++){
     c=cityProps[i];
     dx=lx-c.x; dz=lz-c.z;
@@ -5723,8 +5829,10 @@ function cityCollisions(){
       lx=player.pos.x-CITY_CX; lz=player.pos.z-CITY_CZ;
       var vn3=player.vel.x*nx3+player.vel.z*nz3;
       if(vn3<0){
-        player.vel.x-=nx3*vn3*1.45; player.vel.z-=nz3*vn3*1.45;
-        player.vel.multiplyScalar(0.74);
+        var rebound3=clamp(-vn3*0.35,1.4,6);
+        player.vel.x+=nx3*(-vn3+rebound3);
+        player.vel.z+=nz3*(-vn3+rebound3);
+        player.vel.multiplyScalar(Math.exp(-0.9*(dt||0.016)));
         crash(Math.abs(vn3),CITY_CX+c.x+nx3*c.r,CITY_CZ+c.z+nz3*c.r,"prop");
       }
     }
@@ -5763,8 +5871,9 @@ function cityCollisions(){
           player.vel.x-=toCarX/toCarD*4.5; player.vel.z-=toCarZ/toCarD*4.5;
           carObj.speed*=0.65;
           carObj.chaseUntil=Math.max(carObj.chaseUntil,elapsed+20);
-        } else if(pSpeed>4 && closing>1.2){
-          startChase(carObj);
+        } else if(carObj.mode!=="stunned" && pSpeed>4 && closing>1.2){
+          /* knocked back away from you, stunned 3s, then it chases */
+          knockbackNpc(carObj,toCarX,toCarZ,closing);
         }
       }
     }
@@ -5773,6 +5882,8 @@ function cityCollisions(){
     carHit(car.pos.x,car.pos.z,car.heading,"traffic",car); });
   cityParked.forEach(function(p){
     carHit(p.pos.x,p.pos.z,p.heading,"traffic",p); });
+  /* a prop/traffic shove must not leave the car inside a building */
+  resolveBuildings(false);
   /* perimeter */
   var lim=186.2;
   if(Math.abs(lx)>lim||Math.abs(lz)>lim){
@@ -5810,7 +5921,9 @@ function cityStepPlayer(dt){
       if(speedF>0.6) player.vel.addScaledVector(_fwd,-27*dt);
       else player.vel.addScaledVector(_fwd,-11*dt);
     }
-    var turn=1.62*smooth(1.5,15,Math.abs(speedF))*(1-0.34*speedNorm);
+    /* keep some steering at a standstill so a car nosed into a
+       building can always turn away instead of being stuck */
+    var turn=1.62*(0.34+0.66*smooth(1.5,15,Math.abs(speedF)))*(1-0.34*speedNorm);
     if(drift) turn*=1.5;
     player.heading+=player.steer*turn*dt*(speedF<0?-1:1);
     _fwd.set(Math.sin(player.heading),0,Math.cos(player.heading));
@@ -5823,7 +5936,7 @@ function cityStepPlayer(dt){
     if(speedF<-13) player.vel.addScaledVector(_fwd,(-13-speedF)*dt*3);
     player.pos.addScaledVector(player.vel,dt);
     player.pos.y=0;
-    cityCollisions();
+    cityCollisions(dt);
     lx=player.pos.x-CITY_CX; lz=player.pos.z-CITY_CZ;
     onRoad=cityOnRoad(lx,lz);
     groundAvg=cityGroundH(lx,lz);
@@ -5974,7 +6087,8 @@ function updateCity(dt){
       car.wheelSpin,car.scaleW,car.scaleH,car.scaleL);
   });
   cityParked.forEach(function(p){
-    if(p.mode==="chase"||p.mode==="return") updateChaser(p,dt,plx,plz);
+    if(p.mode==="chase"||p.mode==="return"||p.mode==="stunned")
+      updateChaser(p,dt,plx,plz);
   });
   markCityTrafficDirty();
   /* steering pedestrians: seek + separation + flee vehicles */
